@@ -2,7 +2,7 @@
   "name": "love-letter",
   "private": true,
   "version": "0.1.0",
-  "description": "Love Letter for humans, terminals and agents: a web game with an API-first, curl-friendly protocol",
+  "description": "Reach the Princess, for humans, terminals and agents: a web game with an API-first, curl-friendly protocol",
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=24" },

@@ -117,7 +117,8 @@ export function createApp(cfg: AppConfig) {
   });
 
   const html = (c: Context) => indexPath && existsSync(indexPath)
-    ? c.html(readFileSync(indexPath, 'utf8'))
+    // Revalidate the page every time: a stale copy would ask for scripts a new build has replaced.
+    ? c.html(readFileSync(indexPath, 'utf8'), 200, { 'cache-control': 'no-cache' })
     : c.text('web client not built; API is available under /api', 503);
 
   app.get('/', (c) => wantsHtml(c) ? html(c) : c.text(homeText(base(c))));

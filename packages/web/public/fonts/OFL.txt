@@ -1,3 +1,5 @@
+Copyright 2020 The Grenze Gotisch Project Authors (https://github.com/Omnibus-Type/Grenze-Gotisch)
+Copyright 2021 The Hanken Grotesk Project Authors (https://github.com/marcologous/hanken-grotesk)
 Copyright 2011 The Alegreya Project Authors (https://github.com/huertatipografica/Alegreya)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

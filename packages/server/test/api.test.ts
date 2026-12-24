@@ -27,7 +27,7 @@ describe('content negotiation', () => {
     const { call } = make();
     const t = await call('GET', '/');
     expect(t.status).toBe(200);
-    expect(t.text).toMatch(/^LOVE LETTER/);
+    expect(t.text).toMatch(/^REACH THE PRINCESS/);
     const h = await call('GET', '/', undefined, undefined, { accept: 'text/html' });
     expect(h.status).toBe(503); // no web build in tests
   });

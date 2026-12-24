@@ -21,7 +21,7 @@ ${cardTable()}
 
 export function homeText(base: string): string {
   return `
-LOVE LETTER, playable from a browser, a terminal, or a script.
+REACH THE PRINCESS, playable from a browser, a terminal, or a script.
 
 Open ${base}/ in a browser for the full interface. From a terminal:
 
@@ -52,7 +52,7 @@ export function roomText(room: Room, base: string): string {
     ? room.seats.map((s) => `${s.name}${s.bot ? ' (bot)' : ''}${s.id === room.hostId ? ' (host)' : ''}`).join(', ')
     : 'nobody yet';
   return `
-LOVE LETTER, room ${room.id}
+REACH THE PRINCESS, room ${room.id}
 Status:  ${phase}
 Players: ${players}
 Browser: ${base}/r/${room.id}

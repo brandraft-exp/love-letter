@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CARDS, cardByRank, type LegalMove, type Rank } from '@love-letter/engine';
 import { api, ApiError, getName, getToken, setName, setToken, subscribe, type RoomView, type ViewEvent } from './api';
-import { ThemeToggle } from './theme';
-import { Card, CardBack } from './Card';
+import { Slip } from './Card';
+import { copyText } from './copy';
+import { emphasize, lastAction } from './history';
+import { Shield } from './Shield';
+import { Side, SIDE_TABS, type SideTab } from './Side';
+import { useWorld } from './world/Stage';
+import type { CardSpec, Pose, SeatSpec } from './world/world';
 
 type Act = (fn: () => Promise<unknown>) => void;
 
@@ -68,58 +73,46 @@ export function Room({ id, navigate }: { id: string; navigate: (to: string) => v
   if (notFound) {
     return (
       <main className="center">
-        <p className="label">Room {id}</p>
         <h1>No such room</h1>
-        <p className="muted">It may have expired. Rooms are kept for two days after the last move.</p>
+        <p>Room {id} doesn't exist, or it expired two days after the last move.</p>
         <button className="btn" onClick={() => navigate('/')}>Home</button>
       </main>
     );
   }
-  if (!view) return <main className="center"><p className="faint">Loading…</p></main>;
+  if (!view) return <main className="center"><p>Opening the room…</p></main>;
 
   const g = view.game;
   const inGame = !!g && g.phase !== 'lobby';
-  const name = (pid: unknown) => view.players.find((p) => p.id === pid)?.name ?? String(pid);
+  const leave = () => act(async () => { await api.leave(id, token!); setToken(id, null); setTok(null); });
+  const brand = <a href="/" onClick={(e) => { e.preventDefault(); navigate('/'); }} className="brand">Reach the Princess</a>;
 
   return (
-    <div className="room">
-      <header className="topbar">
-        <a href="/" onClick={(e) => { e.preventDefault(); navigate('/'); }} className="brand">Love Letter</a>
-        <span className="meta">
-          <b>{id}</b>
-          {inGame && g && <> · Round {g.round} · first to {g.tokensToWin}{g.phase === 'playing' && <> · {g.deckSize} in the deck</>}</>}
-          <span className={`conn ${connected ? '' : 'off'}`} title={connected ? 'live' : 'reconnecting'} />
-        </span>
-        {inGame && g && (
-          <span className="scores">
-            {g.players.map((p) => (
-              <span key={p.id} className={g.turn === p.id && g.phase === 'playing' ? 'turn' : ''}>
-                {p.id === view.you?.id ? 'You' : p.name}<b key={p.tokens} className={p.tokens > 0 ? 'bump' : ''}>{p.tokens}</b>
-              </span>
-            ))}
-          </span>
-        )}
-        <span className="tools" style={{ marginLeft: inGame ? 0 : 'auto' }}>
-          <ThemeToggle />
-          {view.you && (
-            <button className="link" onClick={() => act(async () => { await api.leave(id, token!); setToken(id, null); setTok(null); })}>Leave</button>
-          )}
-        </span>
-      </header>
-
-      {error && <div className="toast">{error}</div>}
-
-      {!view.you ? (
-        <JoinPanel id={id} view={view} onJoined={(t) => { setToken(id, t); setTok(t); }} />
-      ) : !inGame ? (
-        <Lobby id={id} view={view} token={token!} act={act} />
+    <>
+      {error && <div className="toast" role="alert">{error}</div>}
+      {view.you && inGame ? (
+        <Table id={id} view={view} token={token!} act={act} events={events} brand={brand} connected={connected} onLeave={leave} />
       ) : (
-        <Table id={id} view={view} token={token!} act={act} events={events} />
+        <div className="room">
+          <header className="topbar">{brand}{view.you && <button className="link" onClick={leave}>Leave</button>}</header>
+          {view.you
+            ? <Lobby id={id} view={view} token={token!} act={act} />
+            : <JoinPanel id={id} view={view} onJoined={(t) => { setToken(id, t); setTok(t); }} />}
+        </div>
       )}
-
-    </div>
+    </>
   );
 }
+
+/** Which arms a player carries: their place at the table. */
+const seatOf = (view: RoomView, pid: string) => Math.max(0, view.players.findIndex((p) => p.id === pid));
+
+/** The tower, with the rivals' shields planted in front of it. The 3D world fills the slots. */
+function Arena({ children, className = '' }: { children?: React.ReactNode; className?: string }) {
+  return <div className={`arena ${className}`}><i className="tower" data-slot="tower" />{children}</div>;
+}
+
+/** Bots are called "Bot Beatrix" in the log; under a shield the first name is enough. */
+const short = (n: string) => n.replace(/^Bot /, '');
 
 function JoinPanel({ id, view, onJoined }: { id: string; view: RoomView; onJoined: (t: string) => void }) {
   const [nm, setNm] = useState(getName());
@@ -134,35 +127,47 @@ function JoinPanel({ id, view, onJoined }: { id: string; view: RoomView; onJoine
       setName(r.name);
       onJoined(r.token);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'could not join');
+      setError(err instanceof ApiError ? err.message : "Couldn't join.");
     } finally { setBusy(false); }
   }
+  const world = useWorld();
+  useEffect(() => {
+    if (!world) return;
+    const g = view.game;
+    world.setCards([]);
+    world.setSeats(view.players.map((p, i): SeatSpec => {
+      const x = started ? g?.players.find((q) => q.id === p.id) : undefined;
+      return { id: p.id, arms: i, tokens: x?.tokens ?? 0, out: x ? !x.alive : false, guarded: !!x?.protected, thinking: !!x && g?.turn === p.id };
+    }), g?.tokensToWin || 7);
+  }, [world, view, started]);
   return (
-    <main className="center">
-      <p className="label">Room {id}</p>
-      <h1>{started ? 'A game is in progress' : 'Take a seat'}</h1>
-      <p className="muted">
-        {view.players.length ? `At the table: ${view.players.map((p) => p.name).join(', ')}.` : 'Nobody here yet. You will be the host.'}
-      </p>
-      {!started && (
-        <form onSubmit={join}>
-          <input autoFocus value={nm} onChange={(e) => setNm(e.target.value)} placeholder="Your name" maxLength={24} aria-label="Your name" />
-          <button className="btn" disabled={busy || !nm.trim()}>Join</button>
-        </form>
-      )}
-      {error && <p className="error">{error}</p>}
-      {started && view.game && (
-        <div className="spectator">
-          {view.game.players.map((p) => (
-            <div key={p.id} className={`seat ${!p.alive ? 'out' : ''}`}>
-              <div className="hand-back">{p.handSize > 0 ? <CardBack size="sm" /> : null}</div>
-              <div className="nm">{p.name} <small>{p.tokens} tokens</small></div>
-              <div className="st">{!p.alive ? 'Out' : p.protected ? 'Protected' : ''}</div>
-              <Hist discards={p.discards} />
+    <main className="before joining">
+      <Arena>
+        <div className="seats">
+          {view.players.map((p) => (
+            <div key={p.id} className="seat"><i className="stand" data-slot={`seat:${p.id}`} /><span className="nm">{short(p.name)}</span>
+              {started && <Played ranks={view.game!.players.find((q) => q.id === p.id)?.discards ?? []} />}
             </div>
           ))}
         </div>
-      )}
+      </Arena>
+      <div className="panel">
+        {started ? (
+          <>
+            <h1>Game in progress</h1>
+            <p>You're watching round {view.game!.round} and can join once the game ends.</p>
+          </>
+        ) : (
+          <>
+            <h1>Take a seat</h1>
+            <form className="sit" onSubmit={join}>
+              <input autoFocus value={nm} onChange={(e) => setNm(e.target.value)} placeholder="Your name" maxLength={24} aria-label="Your name" autoComplete="nickname" />
+              <button className="btn btn-cta" disabled={busy || !nm.trim()}>Sit down</button>
+            </form>
+          </>
+        )}
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
     </main>
   );
 }
@@ -170,79 +175,72 @@ function JoinPanel({ id, view, onJoined }: { id: string; view: RoomView; onJoine
 function Lobby({ id, view, token, act }: { id: string; view: RoomView; token: string; act: Act }) {
   const link = `${window.location.origin}/r/${id}`;
   const [copied, setCopied] = useState(false);
-  const linkRef = useRef<HTMLInputElement>(null);
   const host = view.you!.host;
-  const copy = async () => {
-    let ok = false;
-    try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(link); ok = true; } } catch { /* fall through */ }
-    if (!ok && linkRef.current) {
-      linkRef.current.focus(); linkRef.current.select(); linkRef.current.setSelectionRange(0, link.length);
-      try { ok = document.execCommand('copy'); } catch { ok = false; }
-    }
-    setCopied(ok);
-    setTimeout(() => setCopied(false), 1500);
-  };
+  const n = view.players.length;
+  const copy = async () => { setCopied(await copyText(link)); setTimeout(() => setCopied(false), 1500); };
+  const option = (key: 'tokensToWin' | 'botSeconds' | 'turnSeconds', label: string, choices: [number, string][]) => (
+    <label>
+      <span>{label}</span>
+      <select value={view.options[key]} onChange={(e) => act(() => api.options(id, token, { [key]: Number(e.target.value) }))}>
+        {choices.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+      </select>
+    </label>
+  );
+  const world = useWorld();
+  useEffect(() => {
+    if (!world) return;
+    world.setCards([]);
+    world.setSeats(view.players.map((p, i): SeatSpec => ({ id: p.id, arms: i, tokens: 0 })), view.options.tokensToWin || classicTokens(n));
+  }, [world, view, n]);
   return (
-    <main className="lobby">
-      <p className="label">Lobby</p>
-      <h1 style={{ marginTop: 10 }}>Waiting for players</h1>
-      <div className="share">
+    <main className="before">
+      <Arena>
+        <div className="seats">
+          {Array.from({ length: 4 }, (_, i) => {
+            const p = view.players[i];
+            if (!p) {
+              return (
+                <div key={`e${i}`} className="seat empty">
+                  <span className="stand" />
+                  {host && i === n ? <button className="link" onClick={() => act(() => api.addBot(id, token))}>Add a bot</button> : <span className="st">Empty</span>}
+                </div>
+              );
+            }
+            const mine = p.id === view.you!.id;
+            return (
+              <div key={p.id} className="seat">
+                <i className="stand" data-slot={`seat:${p.id}`} />
+                <span className="nm">{short(p.name)}</span>
+                {host && !mine ? <button className="link" onClick={() => act(() => api.kick(id, token, p.id))} aria-label={`Remove ${p.name}`}>Remove</button>
+                  : <span className="st">{mine ? 'You' : p.host ? 'Host' : ''}</span>}
+              </div>
+            );
+          })}
+        </div>
+      </Arena>
+      <div className="panel">
+      <section className="invite">
         <div>
-          <div className="invite">
-            <input ref={linkRef} readOnly value={link} onFocus={(e) => e.target.select()} aria-label="invite link" />
-            <button className="link" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
-          </div>
-          <p className="muted small">Share the link, or point a phone at the code. Scripts and agents can fetch the link with curl for instructions.</p>
+          <h2>Invite someone</h2>
+          <p className="address">{link}</p>
+          <button className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy link'}</button>
         </div>
-        <img className="qr" src={`/api/rooms/${id}/qr.svg`} alt="QR code of the invite link" width={96} height={96} />
-      </div>
+        <img className="qr" src={`/api/rooms/${id}/qr.svg`} alt="QR code of the invite link" width={120} height={120} />
+      </section>
 
-      <ul className="players">
-        {view.players.map((p) => (
-          <li key={p.id}>
-            <span className="nm">{p.name}</span>
-            <span className="who">{p.host ? 'Host' : p.bot ? 'Bot' : ''}</span>
-            <span className="spacer" />
-            {host && p.id !== view.you!.id && <button className="link" onClick={() => act(() => api.kick(id, token, p.id))}>remove</button>}
-          </li>
-        ))}
-        {Array.from({ length: Math.max(0, 2 - view.players.length) }).map((_, i) => (
-          <li key={`e${i}`} className="empty"><span className="nm">Empty seat</span></li>
-        ))}
-      </ul>
-
-      {host ? (
-        <div className="controls">
-          <button className="btn btn-sec" disabled={view.players.length >= 4} onClick={() => act(() => api.addBot(id, token))}>Add a bot</button>
-          <label>
-            First to
-            <select value={view.options.tokensToWin} onChange={(e) => act(() => api.options(id, token, { tokensToWin: Number(e.target.value) }))}>
-              <option value={0}>classic ({classicTokens(view.players.length)})</option>
-              {[1, 2, 3, 4, 5, 7, 10].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
-          <label>
-            Pace
-            <select value={view.options.botSeconds} onChange={(e) => act(() => api.options(id, token, { botSeconds: Number(e.target.value) }))}>
-              <option value={1}>quick</option>
-              <option value={3}>normal</option>
-              <option value={6}>slow</option>
-            </select>
-          </label>
-          <label>
-            Turn timer
-            <select value={view.options.turnSeconds} onChange={(e) => act(() => api.options(id, token, { turnSeconds: Number(e.target.value) }))}>
-              <option value={0}>none</option>
-              <option value={30}>30 s</option>
-              <option value={60}>60 s</option>
-              <option value={120}>2 min</option>
-            </select>
-          </label>
-          <button className="btn" disabled={view.players.length < 2} onClick={() => act(() => api.start(id, token))}>Start game</button>
-        </div>
-      ) : (
-        <p className="muted">Waiting for {name(view, view.hostId)} to start the game.</p>
+      {host && (
+        <section className="options">
+          {option('tokensToWin', 'Rounds to win', [[0, `Classic (${classicTokens(n)})`], ...[1, 2, 3, 4, 5, 7, 10].map((x): [number, string] => [x, String(x)])])}
+          {option('botSeconds', 'Bot speed', [[1, 'Quick'], [3, 'Normal'], [6, 'Slow']])}
+          {option('turnSeconds', 'Turn timer', [[0, 'None'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes']])}
+        </section>
       )}
+      <div className="lobby-go">
+        {host
+          ? <button className="btn btn-cta btn-lg" disabled={n < 2} onClick={() => act(() => api.start(id, token))}>{n < 2 ? 'Waiting for one more player' : `Start with ${n} players`}</button>
+          : <p>Waiting for {view.players.find((p) => p.host)?.name ?? 'the host'} to start the game.</p>}
+      </div>
+      </div>
     </main>
   );
 }
@@ -251,35 +249,9 @@ function classicTokens(players: number): number {
   return players <= 2 ? 7 : players === 3 ? 5 : 4;
 }
 
-function name(view: RoomView, pid: unknown): string {
-  return view.players.find((p) => p.id === pid)?.name ?? 'the host';
-}
-
-function Hist({ discards, known }: { discards: Rank[]; known?: Rank }) {
-  return (
-    <div className="hist" title={discards.map((r) => cardByRank(r).name).join(', ') || 'no discards yet'}>
-      {discards.map((r, i) => (i === discards.length - 1 ? <b key={i}>{r}</b> : <span key={i}>{r}</span>))}
-      {known !== undefined && <span className="known" title={`You know this player holds the ${cardByRank(known).name}`}>·{known}</span>}
-    </div>
-  );
-}
-
-/** Underline the played card and set the guessed card in italic accent. */
-function emphasize(text: string): React.ReactNode {
-  const names = [...CARDS].sort((a, b) => b.name.length - a.name.length).map((c) => c.name).join('|');
-  const re = new RegExp(`(guessing|the) (${names})\\b`, 'g');
-  const out: React.ReactNode[] = [];
-  let last = 0;
-  for (const m of text.matchAll(re)) {
-    const i = m.index ?? 0;
-    out.push(text.slice(last, i));
-    out.push(m[1] === 'guessing'
-      ? <span key={i}>guessing <em>{m[2]}</em></span>
-      : <span key={i}>the <u>{m[2]}</u></span>);
-    last = i + m[0].length;
-  }
-  out.push(text.slice(last));
-  return out;
+/** The cards a player has played this round, oldest first. */
+function Played({ ranks }: { ranks: Rank[] }) {
+  return <div className="played">{ranks.map((r, i) => <Slip key={i} rank={r} className={i === ranks.length - 1 ? 'last' : ''} />)}</div>;
 }
 
 function useNow(active: boolean) {
@@ -292,95 +264,39 @@ function useNow(active: boolean) {
   return now;
 }
 
-/** The last action on the table: the played card and what followed, until the next draw. */
-type ActionCard = { rank: Rank; who?: string };
-type Action = { kind: 'action'; seq: number; played: ViewEvent; cards: ActionCard[]; sub: string; mine: boolean; end: number };
-type Plain = { kind: 'event'; seq: number; e: ViewEvent };
-type LedgerItem = Action | Plain;
+/** Wide enough for the side column to stay open. Matches the breakpoint in styles.css. */
+const WIDE = '(min-width: 1060px)';
 
-const FOLLOW_STOP = new Set(['drew', 'turn', 'played', 'round_started']);
-
-/** Read one played card and the events it caused, starting at index `start`. */
-function readAction(events: ViewEvent[], start: number, me: string): Action {
-  const played = events[start]!;
-  const follow: ViewEvent[] = [];
-  let i = start + 1;
-  for (; i < events.length; i++) {
-    const e = events[i]!;
-    if (FOLLOW_STOP.has(e.type)) break;
-    if (e.type === 'chat') continue;
-    follow.push(e);
-  }
-  const cards: ActionCard[] = [{ rank: played['card'] as Rank }];
-  for (const e of follow) {
-    if (e.type === 'guard_guess') cards.push({ rank: e['guess'] as Rank, who: 'guess' });
-    if (e.type === 'eliminated' && typeof e['card'] === 'number' && !cards.some((c) => c.rank === e['card'])) cards.push({ rank: e['card'] as Rank, who: 'revealed' });
-    if (e.type === 'priest_look' && typeof e['card'] === 'number') cards.push({ rank: e['card'] as Rank, who: 'seen' });
-    if (e.type === 'baron_compare' && typeof e['card'] === 'number') cards.push({ rank: e['card'] as Rank, who: 'seen' });
-    if (e.type === 'king_swap' && typeof e['received'] === 'number') cards.push({ rank: e['received'] as Rank, who: 'received' });
-    if (e.type === 'prince_discard' && typeof e['discarded'] === 'number') cards.push({ rank: e['discarded'] as Rank, who: 'discarded' });
-  }
-  const sub = follow.filter((e) => e.type !== 'round_ended' && e.type !== 'game_ended').map((e) => e.text).join(' ');
-  return { kind: 'action', seq: played.seq, played, cards: cards.slice(0, 3), sub, mine: played['player'] === me, end: i };
-}
-
-function lastAction(events: ViewEvent[], me: string): Action | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const t = events[i]!.type;
-    if (t === 'round_started' || t === 'game_started') return null;
-    if (t === 'played') return readAction(events, i, me);
-  }
-  return null;
-}
-
-const LEDGER_SKIP = new Set(['room_created', 'turn', 'options_changed', 'host_changed']);
-
-/** The whole history as ledger rows: played cards become action rows with their consequences folded in. */
-function ledgerItems(events: ViewEvent[], me: string): LedgerItem[] {
-  const out: LedgerItem[] = [];
-  const consumed = new Set<number>();
-  for (let i = 0; i < events.length; i++) {
-    const e = events[i]!;
-    if (consumed.has(i) || LEDGER_SKIP.has(e.type)) continue;
-    if (e.type === 'drew' && !('card' in e)) continue;
-    if (e.type === 'played') {
-      const a = readAction(events, i, me);
-      for (let j = i + 1; j < a.end; j++) {
-        const t = events[j]!.type;
-        if (t !== 'chat' && t !== 'round_ended' && t !== 'game_ended') consumed.add(j);
-      }
-      out.push(a);
-      continue;
-    }
-    out.push({ kind: 'event', seq: e.seq, e });
-  }
-  return out;
-}
-
-function Table({ id, view, token, act, events }: {
+function Table({ id, view, token, act, events: allEvents, brand, connected, onLeave }: {
   id: string; view: RoomView; token: string; act: Act; events: ViewEvent[];
+  brand: React.ReactNode; connected: boolean; onLeave: () => void;
 }) {
+  const world = useWorld();
   const g = view.game!;
+  // Events run slightly ahead of the state they lead to. Show both at the same moment.
+  const events = useMemo(() => allEvents.filter((e) => e.seq <= view.seq), [allEvents, view.seq]);
   const meId = view.you!.id;
   const me = g.players.find((p) => p.id === meId)!;
   const myTurn = g.turn === meId && g.phase === 'playing';
   const legal = g.legal ?? [];
   const [card, setCard] = useState<Rank | null>(null);
   const [target, setTarget] = useState<string | null>(null);
-  const [guess, setGuess] = useState<Rank | null>(null);
-  const [leaving, setLeaving] = useState<Rank | null>(null);
+  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  /** The card on its way to the table: ours to show before the server confirms it. */
+  const [sent, setSent] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const [refused, setRefused] = useState('');
   const now = useNow(!!view.turnDeadline || !!view.nextRoundAt);
   const names = (pid: unknown) => (pid === meId ? 'you' : g.players.find((p) => p.id === pid)?.name ?? String(pid));
 
-  useEffect(() => { setCard(null); setTarget(null); setGuess(null); }, [g.turn, g.round]);
-  useEffect(() => { setLeaving(null); }, [me.hand?.length, g.turn]);
+  useEffect(() => { setCard(null); setPickedKey(null); setTarget(null); setRefused(''); setSent(null); }, [g.turn, g.round]);
 
   const movesFor = (r: Rank) => legal.filter((m) => m.card === r);
   const needsTarget = card !== null && movesFor(card).some((m) => m.target !== undefined);
   const needsGuess = card === 1 && needsTarget;
-  const targetIds = card !== null ? Array.from(new Set(movesFor(card).map((m) => m.target).filter(Boolean))) as string[] : [];
+  const targetsFor = (r: Rank) => Array.from(new Set(movesFor(r).map((m) => m.target).filter(Boolean))) as string[];
+  const targetIds = card !== null ? targetsFor(card) : [];
   const noEffect = card !== null && cardByRank(card).targets !== 'none' && !needsTarget;
-  const ready = card !== null && (!needsTarget || target !== null) && (!needsGuess || guess !== null);
 
   // Cards not accounted for from my point of view: deck, other hands and the set-aside card.
   const unseen = useMemo(() => {
@@ -407,55 +323,74 @@ function Table({ id, view, token, act, events }: {
     return out;
   }, [events, meId]);
 
-  const submit = () => {
-    if (!ready) return;
-    const m: LegalMove = { card: card! };
-    if (needsTarget) m.target = target!;
-    if (needsGuess) m.guess = guess!;
-    setLeaving(card);
-    setCard(null); setTarget(null); setGuess(null);
-    act(() => api.play(id, token, m));
+  // Give every card in hand an identity, so two Guards stay two different cards.
+  const heldRef = useRef<{ round: number; n: number; cards: Held[] }>({ round: 0, n: 0, cards: [] });
+  const hand = useMemo(() => {
+    const h = heldRef.current;
+    const spare = h.round === g.round ? h.cards.filter((c) => c.key !== sent || (me.hand?.length ?? 0) === h.cards.length) : [];
+    const cards = (me.hand ?? []).map((rank): Held => {
+      const k = spare.findIndex((c) => c.rank === rank);
+      return k >= 0 ? spare.splice(k, 1)[0]! : { key: `m${++h.n}`, rank };
+    });
+    heldRef.current = { round: g.round, n: h.n, cards };
+    return cards;
+  }, [me.hand, g.round]);
+  const picked = card === null ? null : pickedKey ?? hand.find((h) => h.rank === card)?.key ?? null;
+
+  const submit = (m: LegalMove, key: string | null) => {
+    setSent(key);
+    reset();
+    act(() => api.play(id, token, m).catch((e: unknown) => { setSent(null); throw e; }));
   };
-  const reset = () => { setCard(null); setTarget(null); setGuess(null); };
+  const reset = () => { setCard(null); setPickedKey(null); setTarget(null); };
+
+  const pickCard = (h: Held, toggle = true) => {
+    if (!myTurn) return false;
+    if (movesFor(h.rank).length === 0) {
+      const other = me.hand?.find((r) => r !== 7);
+      setRefused(`You can't keep the Countess with the ${other ? cardByRank(other).name : 'King'}, so play her.`);
+      return false;
+    }
+    if (toggle && picked === h.key) { reset(); return false; }
+    setRefused(''); setCard(h.rank); setPickedKey(h.key); setTarget(null);
+    const ts = targetsFor(h.rank);
+    if (h.rank === 1 && ts.length === 1) setTarget(ts[0]!);
+    return true;
+  };
+  /** Choosing a rival settles the move, except for the Guard, who still has to name a card. */
+  const pickTarget = (pid: string, h: Held | null = hand.find((x) => x.key === picked) ?? null) => {
+    if (!h || !targetsFor(h.rank).includes(pid)) return;
+    if (h.rank === 1) setTarget(pid); else submit({ card: h.rank, target: pid }, h.key);
+  };
+  const pickGuess = (r: Rank) => { if (target) submit({ card: 1, target, guess: r }, picked); };
+
+  /** Let go of a carried card: on a rival, or anywhere on the table if it needs none. */
+  const drop = (h: Held, on: string | null, onTable: boolean) => {
+    if (!myTurn) return;
+    const ts = targetsFor(h.rank);
+    if (on && ts.includes(on)) { if (pickCard(h, false)) pickTarget(on, h); return; }
+    // The Princess ends your round, so letting go of her only selects her.
+    if (onTable && ts.length === 0 && movesFor(h.rank).length > 0 && h.rank !== 8) { submit({ card: h.rank }, h.key); return; }
+    pickCard(h, false);
+  };
 
   // Keyboard: digits pick a card, then a target, then a guess; Enter plays, Escape cancels.
   useEffect(() => {
     if (!myTurn) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+      if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
       if (e.key === 'Escape') { reset(); return; }
-      if (e.key === 'Enter') { if (ready) { e.preventDefault(); submit(); } return; }
+      if (e.key === 'Enter' && el?.tagName !== 'BUTTON') { if (card !== null && !needsTarget) submit({ card }, picked); return; }
       if (!/^[1-9]$/.test(e.key)) return;
       const n = Number(e.key);
-      if (card === null) {
-        const r = n as Rank;
-        if ((me.hand ?? []).includes(r) && movesFor(r).length > 0) setCard(r);
-      } else if (needsTarget && !target) {
-        const t = targetIds[n - 1];
-        if (t) setTarget(t);
-      } else if (needsGuess && !guess) {
-        const r = n as Rank;
-        if (r >= 2 && r <= 8 && movesFor(card).some((m) => m.guess === r)) setGuess(r);
-      }
+      if (card === null) { const h = hand.find((x) => x.rank === n); if (h) pickCard(h); }
+      else if (needsTarget && !target) { const t = targetIds[n - 1]; if (t) pickTarget(t); }
+      else if (needsGuess && movesFor(card).some((m) => m.guess === n)) pickGuess(n as Rank);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
-
-  const pickCard = (r: Rank) => {
-    if (!myTurn) return;
-    if (movesFor(r).length === 0) {
-      if (me.hand?.includes(7) && r !== 7) {
-        const other = me.hand.find((h) => h !== 7)!;
-        act(() => Promise.reject(new ApiError(422, `You hold the Countess with the ${cardByRank(other).name}, so you must play the Countess.`)));
-      }
-      return;
-    }
-    setCard(r); setTarget(null); setGuess(null);
-    const ts = Array.from(new Set(movesFor(r).map((m) => m.target).filter(Boolean))) as string[];
-    if (ts.length === 1 && r !== 5) setTarget(ts[0]!);
-  };
 
   const opponents = g.players.filter((p) => p.id !== meId);
   const secondsLeft = view.turnDeadline ? Math.max(0, Math.ceil((view.turnDeadline - now) / 1000)) : null;
@@ -463,279 +398,238 @@ function Table({ id, view, token, act, events }: {
   const action = useMemo(() => lastAction(events, meId), [events, meId]);
   const lastRound = [...events].reverse().find((e) => e.type === 'round_ended');
   const roundStart = [...events].reverse().find((e) => e.type === 'round_started');
+  const winners = g.phase === 'round_over' && lastRound ? lastRound['winners'] as string[] : [];
+  const cap = (n: string) => n.charAt(0).toUpperCase() + n.slice(1);
+  const countess = !!me.hand?.includes(7) && (me.hand.includes(5) || me.hand.includes(6));
+  // When nothing can hit (only Guards remain), every guess stays available.
+  const anyLeft = CARDS.some((d) => d.rank !== 1 && (unseen.get(d.rank) ?? 0) > 0);
+
+  // Chat that arrived while the history was closed.
+  const [tab, setTab] = useState<SideTab>('history');
+  const [open, setOpen] = useState(false);
+  const [readTo, setReadTo] = useState(() => events.at(-1)?.seq ?? 0);
+  const reading = tab === 'history' && (open || window.matchMedia(WIDE).matches);
+  const newest = events.at(-1)?.seq ?? 0;
+  useEffect(() => { if (reading) setReadTo(newest); }, [reading, newest]);
+  const unread = reading ? 0 : events.filter((e) => e.type === 'chat' && e.seq > readTo && e['player'] !== meId).length;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const composing = myTurn && card !== null;
+  const playing = g.phase === 'playing';
+  const final = g.phase === 'game_over';
+
+  // Stand everything on the table.
+  useEffect(() => {
+    if (!world) return;
+    const start = events.map((e) => e.type).lastIndexOf('round_started');
+    const played = playing ? events.slice(start + 1).filter((e) => e.type === 'played') : [];
+    const drawn = Array.from({ length: 16 - g.deckSize }, (_, i) => `d:${g.deckSize + i}`);
+    const specs: CardSpec[] = [];
+    if (playing) {
+      hand.forEach((h, i) => {
+        const pose: Pose = h.key === sent ? { on: 'ground', slot: 'pile', level: 14, faceUp: true }
+          : h.key === picked && target ? { on: 'aim', id: target }
+          : { on: 'slot', slot: `h:${h.key}`, lean: hand.length > 1 ? (i ? -0.035 : 0.035) : 0, tilt: true };
+        specs.push({ key: h.key, rank: h.rank, pose, was: drawn, delay: 0.1 * i, dim: myTurn && movesFor(h.rank).length === 0, lit: h.key === picked });
+      });
+    }
+    const last = played.at(-1);
+    played.forEach((e, i) => {
+      const staged = e === last && playing && !composing;
+      const by = String(e['player']);
+      specs.push({
+        key: `a:${e.seq}`, rank: e['card'] as Rank, was: by === meId ? (sent ? [sent] : []) : [`r:${by}:1`, `r:${by}:0`],
+        pose: staged ? { on: 'slot', slot: 's0' } : { on: 'ground', slot: 'pile', level: i, turn: ((e.seq * 37) % 11 - 5) * 0.09, faceUp: true },
+      });
+      if (staged) action?.cards.slice(1).forEach((c, k) => specs.push({ key: `a:${e.seq}:${k + 1}`, rank: c.rank, pose: { on: 'slot', slot: `s${k + 1}` }, delay: 0.45 }));
+    });
+    if (playing) {
+      for (const p of g.players) if (p.id !== meId) for (let i = 0; i < p.handSize; i++) specs.push({ key: `r:${p.id}:${i}`, rank: null, pose: { on: 'seat', id: p.id, i }, was: drawn });
+      if (needsGuess && target) CARDS.filter((c) => c.rank !== 1).forEach((c, i) => specs.push({ key: `g:${c.rank}`, rank: c.rank, pose: { on: 'slot', slot: `g:${c.rank}` }, delay: i * 0.03, dim: anyLeft && (unseen.get(c.rank) ?? 0) <= 0 }));
+      for (let i = 0; i < g.deckSize; i++) specs.push({ key: `d:${i}`, rank: null, pose: { on: 'ground', slot: 'deck', level: i, turn: ((i * 7) % 5 - 2) * 0.02, faceUp: false }, was: ['*'], delay: i * 0.02 });
+    } else if (!final && lastRound) {
+      for (const [pid, r] of Object.entries(lastRound['hands'] as Record<string, Rank>)) {
+        specs.push({ key: `z:${pid}`, rank: r, was: pid === meId ? hand.map((h) => h.key) : [`r:${pid}:0`, `r:${pid}:1`], delay: 0.3, pose: pid === meId ? { on: 'slot', slot: 'my-last' } : { on: 'seat', id: pid, i: 0, shown: true } });
+      }
+    }
+    world.setCards(specs);
+  }, [world, view, events, card, picked, target, sent]);
+
+  useEffect(() => {
+    world?.setSeats(g.players.map((p): SeatSpec => ({
+      id: p.id, arms: seatOf(view, p.id), tokens: p.tokens, mine: p.id === meId, out: !p.alive, guarded: p.protected && playing,
+      thinking: playing && g.turn === p.id, choosable: playing && (over !== null ? over === p.id : composing && !target) && (over !== null || targetIds.includes(p.id)), chosen: over === p.id || target === p.id,
+    })), g.tokensToWin);
+  }, [world, view, card, target, over]);
+
+  const prompt = !me.alive ? "You're out this round"
+    : !myTurn ? `Waiting for ${names(g.turn)}`
+    : refused || (countess && card === null ? 'You have to play the Countess'
+    : card === null ? 'Your turn'
+    : needsTarget && !target ? 'Throw it at someone or tap them'
+    : needsGuess ? `What is ${names(target)} holding?` : '');
 
   return (
-    <main className="table">
-      <div className="seats">
-        {opponents.map((p) => {
-          const targetable = card !== null && targetIds.includes(p.id);
-          const isTurn = g.turn === p.id && g.phase === 'playing';
-          const seat = view.players.find((x) => x.id === p.id);
-          const known = intel.get(p.id);
-          const status = !p.alive ? `Out${p.discards.length ? ` · held the ${cardByRank(p.discards[p.discards.length - 1]!).name}` : ''}`
-            : isTurn ? `Thinking${secondsLeft !== null ? ` · ${secondsLeft} s` : '…'}`
-            : p.protected ? 'Protected this turn'
-            : known !== undefined ? `Holds the ${cardByRank(known).name}` : '';
-          return (
-            <div
-              key={p.id}
-              className={['seat', !p.alive ? 'out' : '', targetable ? 'targetable' : '', target === p.id ? 'target' : ''].join(' ')}
-              onClick={targetable ? () => setTarget(p.id) : undefined}
-            >
-              <div className="hand-back">{p.handSize > 0 ? <CardBack size="sm" /> : <div style={{ width: 56 }} />}</div>
-              <div className="nm">{p.name}{(seat?.bot || seat?.gone) && <small>Bot</small>}</div>
-              <div className={`st ${isTurn ? 'turn' : ''}`}>{status}</div>
-              <Hist discards={p.discards} />
-            </div>
-          );
-        })}
-      </div>
+    <div className="game">
+      <header className="topbar">
+        {brand}
+        {!connected && <span className="offline">Reconnecting…</span>}
+        <nav>
+          {SIDE_TABS.map(([t, label]) => (
+            <button key={t} onClick={() => { setTab(t); setOpen(true); }}>{label}{t === 'history' && unread > 0 && <b className="unread">{unread}</b>}</button>
+          ))}
+        </nav>
+      </header>
 
-      <div className={`stage ${action ? '' : 'idle'}`}>
-        <div className="cards">
-          {action ? action.cards.map((c, i) => (
-            <span key={`${action.played.seq}-${i}`} style={{ display: 'contents' }}>
-              {i > 0 && <span className="arrow">→</span>}
-              <Card rank={c.rank} size="md" className={i > 0 ? 'second flip' : 'deal'} title={c.who ? `${c.who}: ${cardByRank(c.rank).name}` : undefined} />
-            </span>
-          )) : (g.deckSize > 0 ? <CardBack size="md" /> : <div style={{ width: 104 }} />)}
-        </div>
-        <div className="narr" role="status" aria-live="polite">
-          {action ? (
-            <>
-              <div className="big">{emphasize(action.played.text)}</div>
-              {action.sub && <div className="sub">{action.sub}</div>}
-            </>
-          ) : (
-            <div className="big">{roundStart ? roundStart.text.replace(/ Your hand:.*$/, '') : `Round ${g.round}.`}</div>
+      <main className={`table ${final ? 'is-final' : playing ? '' : 'is-result'}`}>
+        <Arena>
+          <span className="score" role="img" aria-label={`Rounds won: ${g.players.map((p) => `${cap(names(p.id))} ${p.tokens}`).join(', ')}. First to ${g.tokensToWin}.`} />
+          {!final && (
+            <div className="seats">
+              {opponents.map((p) => {
+                const choosable = composing && targetIds.includes(p.id);
+                const isTurn = g.turn === p.id && playing;
+                const known = intel.get(p.id);
+                const status = !p.alive ? 'Out' : !playing ? ''
+                  : isTurn ? `Thinking${secondsLeft !== null ? ` ${secondsLeft} s` : ''}`
+                  : p.protected ? 'Protected'
+                  : known !== undefined ? `Has the ${cardByRank(known).name}` : '';
+                const cls = `seat ${!p.alive ? 'out' : ''} ${choosable ? 'choosable' : ''}`;
+                const inner = <><i className="stand" data-slot={`seat:${p.id}`} /><span className="nm">{short(p.name)}</span><span className="st">{status}</span><Played ranks={p.discards} /></>;
+                return choosable
+                  ? <button key={p.id} type="button" className={cls} data-drop={p.id} aria-label={`Choose ${p.name}`} aria-pressed={target === p.id} onClick={() => pickTarget(p.id)}>{inner}</button>
+                  : <div key={p.id} className={cls} data-drop={p.id}>{inner}</div>;
+              })}
+            </div>
           )}
-          {g.phase === 'playing' && <div className="deck">{g.deckSize} card{g.deckSize === 1 ? '' : 's'} left in the deck{g.faceUp.length ? ` · set aside: ${g.faceUp.map((r) => cardByRank(r).name).join(', ')}` : ''}</div>}
-        </div>
-      </div>
+        </Arena>
 
-      <div className={`me ${(me.hand ?? []).length === 0 ? 'empty' : ''}`}>
-        <div>
-          <div className="mine">
-            <span className="you">You</span>
-            {myTurn && <span className="turn">Your turn{secondsLeft !== null ? ` · ${secondsLeft} s` : ''}</span>}
-            {!me.alive && <span>Out this round</span>}
-            {me.alive && me.protected && !myTurn && <span>Protected</span>}
-            <Hist discards={me.discards} />
-          </div>
-          <div className="hand">
-            {(me.hand ?? []).map((r, i) => (
-              <Card
-                key={`${g.round}-${i}`} rank={r} size="lg"
-                className={`deal ${leaving === r && i === (me.hand ?? []).indexOf(r) ? 'leave' : ''}`}
-                selected={card === r}
-                disabled={!myTurn}
-                dim={myTurn && movesFor(r).length === 0}
-                onClick={() => pickCard(r)}
-              />
-            ))}
-            {(me.hand ?? []).length === 0 && <span className="hand-empty">{me.alive ? 'No cards' : 'Out of this round'}</span>}
-          </div>
-        </div>
-
-        <div className="cmd">
-          {!myTurn ? (
-            <div className="wait">
-              {g.phase === 'playing' ? <>Waiting for <b className="serif">{names(g.turn)}</b>…</> : 'Round over.'}
-            </div>
-          ) : card === null ? (
-            <>
-              <div className="sent"><u className="todo">Choose a card</u> to play.</div>
-              <div className="hint">
-                {me.hand?.includes(7) && (me.hand.includes(5) || me.hand.includes(6)) ? 'You hold the Countess with a royal, so she must be played.' : 'Tap a card in your hand, or press its number.'}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="sent">
-                Play the <u className="pick" onClick={reset}>{cardByRank(card).name}</u>
-                {needsTarget && <> on {target ? <u className="pick" onClick={() => setTarget(null)}>{target === meId ? 'yourself' : names(target)}</u> : <u className="todo">someone</u>}</>}
-                {needsGuess && target && <>, guessing {guess ? <u className="pick" onClick={() => setGuess(null)}>{cardByRank(guess).name}</u> : <u className="todo">a card</u>}</>}
-                {noEffect && <> <span className="muted" style={{ fontWeight: 400, fontSize: 16 }}>(nobody can be targeted, so it has no effect)</span></>}.
-              </div>
-              {needsTarget && !target && (
-                <div className="opts">
-                  {targetIds.map((t) => (
-                    <button key={t} onClick={() => setTarget(t)}><kbd>{targetIds.indexOf(t) + 1}</kbd>{t === meId ? 'yourself' : names(t)}</button>
-                  ))}
-                </div>
-              )}
-              {needsGuess && target && !guess && (
-                <div className="opts">
+        {playing ? (
+          <>
+            <div className="centre">
+              {needsGuess && target ? (
+                <div className="guesses">
                   {CARDS.filter((c) => c.rank !== 1).map((c) => {
-                    const left = unseen.get(c.rank) ?? 0;
-                    // When nothing can hit (only Guards remain), every guess stays available.
-                    const anyLeft = CARDS.some((d) => d.rank !== 1 && (unseen.get(d.rank) ?? 0) > 0);
+                    const left = Math.max(0, unseen.get(c.rank) ?? 0);
                     return (
-                      <button key={c.rank} onClick={() => setGuess(c.rank)} disabled={anyLeft && left <= 0} title={`${left} unaccounted for`}>
-                        <kbd>{c.rank}</kbd>{c.name}<small>{left}</small>
+                      <button key={c.rank} onClick={() => pickGuess(c.rank)} disabled={anyLeft && left === 0} aria-label={`Guess ${c.name}, ${left} hidden`}>
+                        <i className="place" data-slot={`g:${c.rank}`} /><b>{c.name}</b><small>{left === 0 ? 'none' : `${left} left`}</small>
                       </button>
                     );
                   })}
                 </div>
+              ) : composing ? (
+                <div className="composer">
+                  <h2>{cardByRank(card).name}</h2>
+                  <p>{noEffect ? 'Nobody can be chosen right now, so this has no effect.' : cardByRank(card).effect}</p>
+                  {!needsTarget && <button className="btn btn-cta" onClick={() => submit({ card }, picked)}>Play the {cardByRank(card).name}</button>}
+                </div>
+              ) : (
+                <div className="stage">
+                  {action && <div className="cards">{action.cards.map((c, i) => <i key={i} className="place" data-slot={`s${i}`} />)}</div>}
+                  <div className="narr" role="status" aria-live="polite" key={action?.seq ?? g.round}>
+                    <p className="big">{action ? emphasize(action.played.text) : roundStart ? roundStart.text.replace(/ (Set aside|Your hand).*$/, '') : `Round ${g.round}`}</p>
+                    {action?.sub && <p className="sub">{action.sub}</p>}
+                    {!action && g.faceUp.length > 0 && <p className="sub">Out of play: {g.faceUp.map((r) => cardByRank(r).name).join(', ')}</p>}
+                  </div>
+                </div>
               )}
-              <div className="act">
-                <button className="btn btn-cta" disabled={!ready} onClick={submit}>Play the {cardByRank(card).name}</button>
-                <button className="link" onClick={reset}>Cancel</button>
+            </div>
+
+            <div className={`me ${myTurn ? 'turn' : ''}`}>
+              <p className="prompt">{prompt}{myTurn && secondsLeft !== null && <span className="clock">{secondsLeft} s</span>}</p>
+              <div className="deck"><i className="flat" data-slot="deck" /><span><b>{g.deckSize}</b> left</span></div>
+              <div className="hand">
+                {hand.map((h) => (
+                  <HandCard key={h.key} held={h} picked={picked === h.key} away={h.key === sent} disabled={!myTurn || sent !== null}
+                    onTap={() => pickCard(h)} onOver={setOver} onDrop={(on, table) => drop(h, on, table)} />
+                ))}
               </div>
-            </>
-          )}
-        </div>
-      </div>
-
-      <Ledger id={id} token={token} events={events} you={meId} round={g.round} />
-
-      {g.phase === 'round_over' && lastRound && (
-        <div className="overlay">
-          <div className="sheet">
-            <p className="label">Round {g.round} over</p>
-            <h1 style={{ marginTop: 10 }}>
-              {(lastRound['winners'] as string[]).map((w) => (w === meId ? 'You' : names(w))).join(' and ')}
-              {' '}{(lastRound['winners'] as string[]).includes(meId) || (lastRound['winners'] as string[]).length > 1 ? 'win' : 'wins'} the round
-            </h1>
-            <p className="muted" style={{ marginTop: 10 }}>{lastRound['reason'] === 'deck_empty' ? 'The deck ran out, so the highest card wins.' : 'Everyone else was knocked out.'}</p>
-            <div className="reveal">
-              {Object.entries(lastRound['hands'] as Record<string, Rank>).map(([pid, r]) => (
-                <div key={pid}><Card rank={r} size="md" /><b>{pid === meId ? 'You' : names(pid)}</b></div>
-              ))}
+              <div className="mine">
+                <i className="flat" data-slot="pile" />
+                {composing && targetIds.includes(meId)
+                  ? <button className="btn btn-sm" data-drop={meId} onClick={() => pickTarget(meId)}>Yourself</button>
+                  : <span><Shield seat={seatOf(view, meId)} size={18} /> You{me.alive && me.protected ? ', protected' : ''}</span>}
+                <Played ranks={me.discards} />
+              </div>
             </div>
-            <div className="standings">
-              {g.players.map((p) => <span key={p.id}>{p.id === meId ? 'You' : p.name}<b>{p.tokens}</b></span>)}
-              <span className="faint">first to {g.tokensToWin}</span>
-            </div>
-            <div className="act">
-              <button className="btn" onClick={() => act(() => api.next(id, token))}>Next round{nextIn !== null ? ` · ${nextIn} s` : ''}</button>
-            </div>
+          </>
+        ) : !final && lastRound ? (
+          <div className="result">
+            {action && <p className="after">{action.played.text} {action.sub}</p>}
+            <h1>{cap(winners.map(names).join(' and '))} {winners.includes(meId) || winners.length > 1 ? 'win' : 'wins'} the round</h1>
+            <p>{lastRound['reason'] === 'deck_empty' ? 'The deck ran out, so the highest card wins.' : 'Everyone else is out.'}</p>
+            {(lastRound['hands'] as Record<string, Rank>)[meId] !== undefined && <i className="place" data-slot="my-last" />}
+            <button className="btn btn-cta btn-lg" onClick={() => act(() => api.next(id, token))}>Next round{nextIn !== null ? ` in ${nextIn}` : ''}</button>
           </div>
-        </div>
-      )}
-
-      {g.phase === 'game_over' && (
-        <div className="overlay">
-          <div className="sheet">
-            <p className="label">Game over</p>
-            <h1 style={{ marginTop: 10 }}>{g.winner === meId ? 'You win' : `${names(g.winner)} wins`}</h1>
-            <div className="standings" style={{ marginTop: 18 }}>
-              {g.players.map((p) => <span key={p.id}>{p.id === meId ? 'You' : p.name}<b>{p.tokens}</b></span>)}
-            </div>
-            <div className="act">
-              {view.you!.host
-                ? <button className="btn" onClick={() => act(() => api.start(id, token))}>Play again</button>
-                : <span className="muted">Waiting for the host to start a new game.</span>}
-            </div>
+        ) : (
+          <div className="result">
+            <h1>{cap(names(g.winner))} reached the Princess</h1>
+            <p>{[...g.players].sort((a, b) => b.tokens - a.tokens).map((p) => `${cap(names(p.id))} ${p.tokens}`).join(', ')}</p>
+            {view.you!.host
+              ? <button className="btn btn-cta btn-lg" onClick={() => act(() => api.start(id, token))}>Play again</button>
+              : <p>Waiting for the host to start another game.</p>}
           </div>
-        </div>
-      )}
-    </main>
+        )}
+      </main>
+
+      <Side view={view} token={token} events={events} unseen={unseen} tab={tab} open={open} unread={unread}
+        onTab={setTab} onClose={() => setOpen(false)} onLeave={onLeave} />
+    </div>
   );
 }
 
-/** The game's history as an expandable ledger, grouped by round, with chat at the end. */
-function Ledger({ id, token, events, you, round }: { id: string; token: string; events: ViewEvent[]; you: string; round: number }) {
-  const [open, setOpen] = useState(() => localStorage.getItem('love-letter:ledger') === 'open');
-  const [text, setText] = useState('');
-  const listRef = useRef<HTMLDivElement>(null);
-  const lastSeen = useRef(0);
-  const [unread, setUnread] = useState(0);
+type Held = { key: string; rank: Rank };
 
-  const shown = useMemo(() => ledgerItems(events, you), [events, you]);
+/** The place of a card in your hand. Tap it, or pick it up and throw it. */
+function HandCard({ held, picked, away, disabled, onTap, onOver, onDrop }: {
+  held: Held; picked: boolean; away: boolean; disabled: boolean;
+  onTap: () => void; onOver: (pid: string | null) => void; onDrop: (on: string | null, onTable: boolean) => void;
+}) {
+  const world = useWorld();
+  const start = useRef<{ x: number; y: number; top: number; moved: boolean } | null>(null);
+  const c = cardByRank(held.rank);
 
-  useEffect(() => {
-    if (open) {
-      listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
-      lastSeen.current = events.length;
-      setUnread(0);
-    } else {
-      setUnread(events.slice(lastSeen.current).filter((e) => e.type === 'chat').length);
+  const under = (x: number, y: number) => {
+    let best: string | null = null, d = Infinity;
+    for (const el of document.querySelectorAll<HTMLElement>('[data-drop]')) {
+      const r = el.getBoundingClientRect();
+      const dx = Math.max(r.left - x, 0, x - r.right), dy = Math.max(r.top - y, 0, y - r.bottom);
+      const e = Math.hypot(dx, dy);
+      if (e < 36 && e < d) { d = e; best = el.dataset['drop']!; }
     }
-  }, [events, open]);
-
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    localStorage.setItem('love-letter:ledger', next ? 'open' : 'closed');
+    return best;
   };
-  const send = (e: React.FormEvent) => {
-    e.preventDefault();
-    const t = text.trim();
-    if (!t) return;
-    setText('');
-    void api.say(id, token, t).catch(() => {});
+  const end = (e: React.PointerEvent, cancelled: boolean) => {
+    const s = start.current;
+    start.current = null;
+    if (!s?.moved) return;
+    // The click that follows a drag is not a tap.
+    window.addEventListener('click', (ev) => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true, signal: AbortSignal.timeout(60) });
+    onOver(null);
+    if (!cancelled) onDrop(under(e.clientX, e.clientY), e.clientY < s.top - 30);
+    world?.carry(null);
   };
-
-  // Group by round for the expanded view.
-  const groups: { label: string; items: LedgerItem[] }[] = [];
-  for (const it of shown) {
-    const t = it.kind === 'event' ? it.e.type : 'played';
-    if (groups.length === 0) groups.push({ label: 'Lobby', items: [] });
-    if (t === 'round_started' && it.kind === 'event') groups.push({ label: `Round ${it.e['round']}`, items: [] });
-    groups[groups.length - 1]!.items.push(it);
-  }
-  const tail = shown.slice(-3);
-  const newest = shown[shown.length - 1]?.seq;
-
-  const line = (it: LedgerItem) => {
-    if (it.kind === 'action') {
-      return (
-        <div key={it.seq} className={`entry action ${it.mine ? 'mine' : ''} ${it.seq === newest ? 'fresh' : ''}`}>
-          <span className="n">{it.seq}</span>
-          <span className="cards">
-            {it.cards.map((c, i) => (
-              <Card key={i} rank={c.rank} size="sm" className={i > 0 ? 'second' : ''} title={c.who ? `${c.who}: ${cardByRank(c.rank).name}` : cardByRank(c.rank).name} />
-            ))}
-          </span>
-          <span className="t">
-            <span className="line">{emphasize(it.played.text)}</span>
-            {it.sub && <span className="sub">{emphasize(it.sub)}</span>}
-          </span>
-        </div>
-      );
-    }
-    const e = it.e;
-    return (
-      <div key={e.seq} className={`entry t-${e.type} ${e['player'] === you ? 'mine' : ''}`}>
-        <span className="n">{e.seq}</span>
-        <span className="t">
-          {e.type === 'chat'
-            ? <><i>{e.text.slice(0, e.text.indexOf(': '))}</i> {e.text.slice(e.text.indexOf(': ') + 2)}</>
-            : e.type === 'drew' && typeof e['card'] === 'number'
-              ? <>You drew the <u>{cardByRank(e['card'] as Rank).name}</u>.</>
-              : emphasize(e.text)}
-        </span>
-      </div>
-    );
-  };
-
   return (
-    <section className={`ledger ${open ? 'open' : ''}`}>
-      <button className="ledger-head" onClick={toggle} aria-expanded={open}>
-        <span className="serif">History</span>
-        <span className="muted small">{shown.length} entries · round {round}{unread ? ` · ${unread} new message${unread === 1 ? '' : 's'}` : ''}</span>
-        <span className="spacer" />
-        <span className="chev" aria-hidden="true">{open ? '−' : '+'}</span>
-      </button>
-      {open ? (
-        <>
-          <div className="ledger-list" ref={listRef}>
-            {groups.map((grp, i) => (
-              <div key={i} className="group">
-                <div className="group-head">{grp.label}</div>
-                {grp.items.map(line)}
-              </div>
-            ))}
-          </div>
-          <form className="ledger-chat" onSubmit={send}>
-            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Say something to the table" maxLength={500} />
-            <button className="btn btn-sm" type="submit" disabled={!text.trim()}>Send</button>
-          </form>
-        </>
-      ) : (
-        <div className="ledger-tail">{tail.map(line)}</div>
-      )}
-    </section>
+    <button
+      type="button" data-slot={`h:${held.key}`} data-rank={held.rank} className={`${picked ? 'picked' : ''} ${away ? 'away' : ''}`}
+      disabled={disabled} aria-pressed={picked} aria-label={`${c.name}, rank ${c.rank}. ${c.effect}`}
+      onClick={onTap}
+      onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); start.current = { x: e.clientX, y: e.clientY, top: e.currentTarget.getBoundingClientRect().top, moved: false }; }}
+      onPointerMove={(e) => {
+        const s = start.current;
+        if (!s) return;
+        if (!s.moved && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 8) return;
+        s.moved = true;
+        world?.carry(held.key, e.clientX, e.clientY);
+        onOver(under(e.clientX, e.clientY));
+      }}
+      onPointerUp={(e) => end(e, false)} onPointerCancel={(e) => end(e, true)}
+    />
   );
 }

@@ -1,10 +1,12 @@
-![Love Letter](docs/banner.png)
+![Reach the Princess](docs/banner.png)
 
-# Love Letter
+# Reach the Princess
 
-The card game Love Letter, playable three ways from the same room:
+A card game of bluff and deduction, playable three ways from the same room. It
+follows the rules of Love Letter, and was called that until December 2026.
 
-- **in a browser**, with a proper table, cards and animations;
+- **in a browser**, at a 3D table: throw cards at your rivals and hoist
+  your letter up the tower;
 - **from a terminal**, with nothing but `curl`;
 - **by a script or an AI agent**, over a small JSON API with a live event stream.
 
@@ -88,7 +90,7 @@ pnpm --filter @love-letter/web test:ui   # browser walkthrough (needs Chromium: 
 ```
 
 In the browser, digits pick a card, a target and a guess; Enter plays, Escape
-cancels. The top bar switches between the light and dark wall.
+cancels. The theme switch is under Room.
 
 Packages: `engine` (pure rules, no I/O), `server` (Hono + SQLite via
 `node:sqlite`), `web` (React + Vite). Node 24 or newer.
@@ -100,10 +102,19 @@ See [deploy/README.md](deploy/README.md) for running it as a service.
 
 ## Design
 
-The visual system (why the cards are the paintings and the interface is the
-gallery wall, the palette, the type, the motion) is documented at `/design/` on
-a running server, with three studies of alternatives that were considered and
-rejected under `/design/art/`, `/design/retheme/` and `/design/free-art/`.
+The Codex Manesse shows a lover being winched up a tower to his lady in a
+basket. That picture is the scoreboard: each player's letter rides a basket, and
+winning a round hoists it one knot. Everything on the table is an object with a
+cause: rivals are shields planted in the ground, the Handmaid raises a wall, and
+a player who is knocked out falls over.
+
+The page lays itself out with plain CSS and leaves places empty with
+`data-slot`. `packages/web/src/world` (three.js) reads those places and stands
+real things in them, so buttons, focus and screen readers stay ordinary HTML
+while the cards, shields and tower are 3D. It draws only while something moves.
+
+The earlier flat design and its studies are kept at `/design/` on a running
+server.
 
 ## Art and type
 
@@ -122,8 +133,8 @@ public domain, via Wikimedia Commons:
 | Countess | Bernger von Horheim (fol. 178r), the lady   |
 | Princess | Die Winsbekin (fol. 217r), the seated lady  |
 
-Type is Alegreya and Alegreya Sans by Juan Pablo del Peral, Huerta Tipográfica,
-SIL Open Font License 1.1, self-hosted under `packages/web/public/fonts`.
+Type is Grenze Gotisch by Omnibus-Type and Hanken Grotesk by Alfredo Marco
+Pradil, SIL Open Font License 1.1, self-hosted under `packages/web/public/fonts`.
 
 ## License
 

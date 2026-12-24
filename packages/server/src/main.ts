@@ -21,7 +21,7 @@ const { app, rooms } = createApp({
 });
 
 serve({ fetch: app.fetch, port, hostname: host }, (info) => {
-  console.log(`love-letter listening on http://${info.address}:${info.port} (${rooms.rooms.size} rooms restored, web: ${existsSync(webDist) ? 'yes' : 'no'})`);
+  console.log(`Reach the Princess listening on http://${info.address}:${info.port} (${rooms.rooms.size} rooms restored, web: ${existsSync(webDist) ? 'yes' : 'no'})`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {

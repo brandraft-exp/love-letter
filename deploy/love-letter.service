@@ -1,5 +1,5 @@
 [Unit]
-Description=Love Letter game server (web + API)
+Description=Reach the Princess game server (web + API)
 After=network-online.target
 
 [Service]

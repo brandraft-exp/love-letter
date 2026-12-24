@@ -27,15 +27,15 @@ export type CardId =
 
 export const CARDS: readonly CardDef[] = [
   { rank: 1, id: 'guard', name: 'Guard', count: 5, targets: 'other',
-    effect: 'Name a non-Guard card and choose another player. If they hold that card, they are out.' },
+    effect: "Guess another player's card to knock them out. You can't guess Guard." },
   { rank: 2, id: 'priest', name: 'Priest', count: 2, targets: 'other',
     effect: 'Look at another player\'s hand.' },
   { rank: 3, id: 'baron', name: 'Baron', count: 2, targets: 'other',
-    effect: 'Compare hands with another player in private. The lower card is out.' },
+    effect: 'Compare hands privately with another player; the lower card is out.' },
   { rank: 4, id: 'handmaid', name: 'Handmaid', count: 2, targets: 'none',
     effect: 'You cannot be targeted until your next turn.' },
   { rank: 5, id: 'prince', name: 'Prince', count: 2, targets: 'any',
-    effect: 'Choose any player (including yourself). They discard their hand and draw a new card.' },
+    effect: 'Make any player, including yourself, discard their hand and draw a new card.' },
   { rank: 6, id: 'king', name: 'King', count: 1, targets: 'other',
     effect: 'Trade hands with another player.' },
   { rank: 7, id: 'countess', name: 'Countess', count: 1, targets: 'none',

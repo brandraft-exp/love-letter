@@ -7,7 +7,7 @@ function current(): Theme {
   return document.documentElement.dataset['theme'] === 'dark' ? 'dark' : 'light';
 }
 
-/** The wall can be light or dark; the cards never change. Persisted, defaults to the OS preference. */
+/** Light or dark ground; the cards never change. Persisted, defaults to the OS preference. */
 export function useTheme(): [Theme, () => void] {
   const [theme, setTheme] = useState<Theme>(current);
   useEffect(() => {
@@ -20,8 +20,8 @@ export function useTheme(): [Theme, () => void] {
 export function ThemeToggle({ className = 'link' }: { className?: string }) {
   const [theme, toggle] = useTheme();
   return (
-    <button className={className} onClick={toggle} title="Switch between the light and dark wall">
-      {theme === 'dark' ? 'Light' : 'Dark'}
+    <button className={className} onClick={toggle} title="Switch theme">
+      {theme === 'dark' ? 'Light theme' : 'Dark theme'}
     </button>
   );
 }

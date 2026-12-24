@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A minimal Love Letter player that uses nothing but curl and python3.
+# A minimal Reach the Princess player that uses nothing but curl and python3.
 # It joins a room, waits for its turn, and plays a random legal move.
 #
 #   scripts/random-agent.sh http://host:8080/r/k7mq2x "Robo"

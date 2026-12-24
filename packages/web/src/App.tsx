@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Home } from './Home';
 import { Room } from './Room';
+import { Stage } from './world/Stage';
 
 function usePath() {
   const [path, setPath] = useState(window.location.pathname);
@@ -16,6 +17,5 @@ function usePath() {
 export function App() {
   const { path, navigate } = usePath();
   const m = path.match(/^\/r\/([a-z0-9]+)\/?$/i);
-  if (m) return <Room id={m[1]!.toLowerCase()} navigate={navigate} />;
-  return <Home navigate={navigate} />;
+  return <Stage>{m ? <Room key={m[1]} id={m[1]!.toLowerCase()} navigate={navigate} /> : <Home navigate={navigate} />}</Stage>;
 }
